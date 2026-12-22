@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My Workout Tracker</title>
+  <!-- Load Supabase JS via CDN -->
+  <script src="https://jsdelivr.net"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 500px; margin: 2rem auto; padding: 0 1rem; background: #121212; color: #f5f5f5; }
+    .card { background: #1e1e1e; padding: 1.5rem; border-radius: 8px; margin-bottom: 1rem; }
+    input, select, button { width: 100%; padding: 0.75rem; margin-top: 0.5rem; margin-bottom: 1rem; border-radius: 4px; border: 1px solid #333; background: #2a2a2a; color: white; box-sizing: border-box; }
+    button { background: #3ecf8e; color: #121212; font-weight: bold; border: none; cursor: pointer; }
+    button:hover { background: #34b27b; }
+    .hidden { display: none; }
+    .badge { font-size: 0.85rem; color: #3ecf8e; margin-top: -0.5rem; margin-bottom: 1rem; display: block; }
+  </style>
+</head>
+<body>
+
+  <!-- Login Section -->
+  <div id="auth-section" class="card">
+    <h2>Login</h2>
+    <input type="email" id="email" placeholder="Your Supabase User Email">
+    <input type="password" id="password" placeholder="Password">
+    <button onclick="login()">Sign In</button>
+  </div>
+
+  <!-- Main App Section -->
+  <div id="app-section" class="card hidden">
+    <h2>Log Set</h2>
+    
+    <label for="exercise-select">Exercise</label>
+    <select id="exercise-select" onchange="autoCalculateNextWeight()"></select>
+    <span id="automation-hint" class="badge"></span>
+
+    <label for="set-number">Set Number</label>
+    <input type="number" id="set-number" value="1" min="1">
+
+    <label for="weight">Weight (lbs)</label>
+    <input type="number" id="weight" step="0.5" placeholder="0">
+
+    <label for="reps">Reps Completed</label>
+    <input type="number" id="reps" placeholder="0">
+
+    <button onclick="saveSet()">Save Set</button>
+    <p id="status-msg"></p>
+  </div>
+
+  <script>
+    // 1. INITIALIZE SUPABASE (Replace with your Project URL & Anon Key from Project Settings > API)
+    const SUPABASE_URL = 'https://ksxgdztvlylgjsyenbdy.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_eIsSr-f1xTzwQRhPsMNsIA_upwPdy2R';
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let exercisesList = [];
+    let currentWorkoutId = null;
+
+    // 2. AUTHENTICATION
+    async function login() {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      const { error } = await db.auth.signInWithPassword({ email, password });
+      
+      if (error) {
+        alert('Login failed: ' + error.message);
+      } else {
+        document.getElementById('auth-section').classList.add('hidden');
+        document.getElementById('app-section').classList.remove('hidden');
+        initApp();
+      }
+    }
+
+    // 3. LOAD EXERCISES & GET TODAY'S WORKOUT SESSION
+    async function initApp() {
+      // Fetch exercise library
+      const { data: exercises } = await db.from('exercises').select('*').order('name');
+      exercisesList = exercises || [];
+      
+      const select = document.getElementById('exercise-select');
+      select.innerHTML = exercisesList.map(ex => `<option value="${ex.id}">${ex.name}</option>`).join('');
+
+      // Check if a workout session already exists for today, otherwise create one
+      const today = new Date().toISOString().split('T')[0];
+      let { data: workout } = await db.from('workouts').select('id').eq('workout_date', today).single();
+      
+      if (!workout) {
+        const { data: newWorkout } = await db.from('workouts').insert([{ workout_date: today }]).select().single();
+        workout = newWorkout;
+      }
+      currentWorkoutId = workout.id;
+
+      // Run automation for the first exercise in the list
+      autoCalculateNextWeight();
+    }
+
+    // 4. AUTOMATION: PROGRESSIVE OVERLOAD CALCULATOR
+    async function autoCalculateNextWeight() {
+      const exerciseId = parseInt(document.getElementById('exercise-select').value);
+      const exercise = exercisesList.find(ex => ex.id === exerciseId);
+      const hintEl = document.getElementById('automation-hint');
+      const weightInput = document.getElementById('weight');
+
+      // Fetch the most recent logged set for this exercise
+      const { data: lastLogs } = await db
+        .from('workout_logs')
+        .select('weight, reps')
+        .eq('exercise_id', exerciseId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (!lastLogs || lastLogs.length === 0) {
+        hintEl.textContent = `First time logging! Target: ${exercise.target_reps} reps.`;
+        weightInput.value = '';
+        return;
+      }
+
+      const lastSet = lastLogs[0];
+      // If you hit or exceeded target reps last time, automatically add the increment
+      if (lastSet.reps >= exercise.target_reps) {
+        const nextWeight = parseFloat(lastSet.weight) + parseFloat(exercise.progression_increment);
+        weightInput.value = nextWeight;
+        hintEl.textContent = `Auto-increased +${exercise.progression_increment} lbs (hit ${lastSet.reps}/${exercise.target_reps} reps last time).`;
+      } else {
+        weightInput.value = lastSet.weight;
+        hintEl.textContent = `Maintaining weight (hit ${lastSet.reps}/${exercise.target_reps} reps last time).`;
+      }
+    }
+
+    // 5. SAVE DATA TO SUPABASE
+    async function saveSet() {
+      const exerciseId = document.getElementById('exercise-select').value;
+      const setNumber = document.getElementById('set-number').value;
+      const weight = document.getElementById('weight').value;
+      const reps = document.getElementById('reps').value;
+
+      const { error } = await db.from('workout_logs').insert([{
+        workout_id: currentWorkoutId,
+        exercise_id: exerciseId,
+        set_number: setNumber,
+        weight: weight,
+        reps: reps
+      }]);
+
+      const status = document.getElementById('status-msg');
+      if (error) {
+        status.textContent = 'Error: ' + error.message;
+      } else {
+        status.textContent = `Saved Set ${setNumber}: ${weight} lbs x ${reps} reps!`;
+        // Auto-increment the set counter for convenience
+        document.getElementById('set-number').value = parseInt(setNumber) + 1;
+      }
+    }
+  </script>
+</body>
+</html>
